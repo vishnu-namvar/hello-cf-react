@@ -1,0 +1,102 @@
+# On every push to main:
+#   1. Deploy the Cloudflare Worker (creating its KV namespace the first time)
+#   2. Build the React app pointing at that Worker URL and publish it to GitHub Pages
+#
+# One-time setup in the GitHub repo (Settings):
+#   - Secrets and variables > Actions > New repository secret:
+#       CLOUDFLARE_API_TOKEN   (token from the "Edit Cloudflare Workers" template)
+#       CLOUDFLARE_ACCOUNT_ID  (shown on the Cloudflare dashboard > Workers & Pages overview)
+#   - Pages > Build and deployment > Source: GitHub Actions
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+env:
+  WRANGLER: npx --yes wrangler@3.114.0
+
+jobs:
+  api:
+    name: Deploy Worker + KV
+    runs-on: ubuntu-latest
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Find or create the KV namespace
+        run: |
+          set -euo pipefail
+          find_id() { $WRANGLER kv namespace list | jq -r '[.[] | select(.title | endswith("HELLO_KV"))][0].id // empty'; }
+          ID=$(find_id)
+          if [ -z "$ID" ]; then
+            echo "Creating KV namespace…"
+            $WRANGLER kv namespace create HELLO_KV
+            ID=$(find_id)
+          fi
+          [ -n "$ID" ] || { echo "Could not get a KV namespace id"; exit 1; }
+          echo "Using KV namespace $ID"
+          sed -i "s/REPLACE_WITH_KV_ID/$ID/" wrangler.toml
+
+      - name: Deploy Worker
+        id: deploy
+        run: |
+          set -euo pipefail
+          $WRANGLER deploy | tee deploy.log
+          URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          [ -n "$URL" ] || { echo "No workers.dev URL in deploy output (enable your workers.dev subdomain in the Cloudflare dashboard)"; exit 1; }
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "### API deployed: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  web:
+    name: Build React app
+    needs: api
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - name: Build
+        env:
+          VITE_API_URL: ${{ needs.api.outputs.url }}
+        run: npm run build -- --base=/${{ github.event.repository.name }}/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  pages:
+    name: Publish to GitHub Pages
+    needs: web
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

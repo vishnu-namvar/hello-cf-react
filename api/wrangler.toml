@@ -1,0 +1,11 @@
+name = "hello-api"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# KV namespace used for storage.
+# The GitHub Actions workflow finds (or creates) the namespace and replaces the
+# placeholder id below automatically. For local `wrangler dev`, the placeholder is fine
+# because wrangler simulates KV on your machine.
+[[kv_namespaces]]
+binding = "HELLO_KV"
+id = "REPLACE_WITH_KV_ID"
